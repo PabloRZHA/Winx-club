@@ -1872,12 +1872,31 @@ function renderDaphne(){
 }
 
 /* ---------- sonido ---------- */
+/* Safari/iOS puede dejar el AudioContext 'suspended' o 'interrupted' (bloqueo,
+   llamada, cambio de pestaña…): hay que despertarlo en cada interacción y en
+   cada sonido, o las notas se programan en un reloj parado y no suenan. */
+function wakeAudio(){
+ try{
+  AC=AC||new (window.AudioContext||window.webkitAudioContext)();
+  if(AC.state!=='running'){const p=AC.resume();if(p&&p.catch)p.catch(()=>{})}
+ }catch(e){}
+ return AC;
+}
 function beep(f,d=.12,type='sine',v=.07){
  if(muted)return;
- try{AC=AC||new (window.AudioContext||window.webkitAudioContext)();
+ try{wakeAudio();if(!AC)return;
+ /* Si estaba dormido, la nota empieza un pelín tras reanudarse el reloj */
+ const t0=AC.currentTime+(AC.state==='running'?0:.04);
  const o=AC.createOscillator(),g=AC.createGain();o.type=type;o.frequency.value=f;
- g.gain.setValueAtTime(v,AC.currentTime);g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+d);
- o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+d)}catch(e){}
+ g.gain.setValueAtTime(v,t0);g.gain.exponentialRampToValueAtTime(.001,t0+d);
+ o.connect(g);g.connect(AC.destination);o.start(t0);o.stop(t0+d+.02)}catch(e){}
+}
+/* La música de Musa: suena en CADA ataque suyo (básico y fuerte) */
+function musaSound(strong){
+ if(muted)return;
+ wakeAudio();
+ const notes=strong?[659,784,988,1319,1568]:[784,988,1175,1568];
+ notes.forEach((n,k)=>setTimeout(()=>beep(n,.22,'triangle',.075),k*95));
 }
 try{muted=store.getItem('winxMute')==='1'}catch(e){}
 function renderMute(){$('mute').textContent=muted?'🔇':'🔊';const b=$('mute2');if(b){b.textContent=muted?'🔇':'🔊';b.setAttribute('aria-label',muted?'Activar sonido':'Silenciar')}if(window.__musicGain&&AC)__musicGain.gain.linearRampToValueAtTime(muted?0:.55,AC.currentTime+.25)}
@@ -2335,6 +2354,7 @@ function doAttack(i,tm,tl,strong){
  const f=FAIRIES[i],lv3=lv[i]>=3,synergy=synergyFor(i);
  const atkName=strong?(lv3?POWERS[i].n+' ✨':ATTACKS[i][1].n):ATTACKS[i][0].n;
  drawTeam();beep(500+i*80,.15,'triangle');
+ if(i===3)musaSound(strong); /* Musa (índice 3): su música en cada ataque */
  lungeFairies([i],()=>{
   const btn=teamBtn(i),from=btn?rect(btn):mid();
   launch(from,rect($('enemy')),f.c,f.e,()=>{
@@ -2488,6 +2508,7 @@ function doConvergence(a,b){
   const en=$('enemy');en.className='impact';
   setTimeout(()=>{if(eHP>0&&en.className==='impact')en.className=''},470);
   shake(true);beep(988,.3,'square',.06);
+  if(a===3||b===3)musaSound(true); /* si Musa entra en la Convergencia, también suena */
   let phaseMsg='';
   if(FOES[foeIdx][2]==='boss'&&eHP>0&&foeType()!==lastPhase){
    lastPhase=foeType();phaseMsg=' 🌀 ¡Valtor cambia su escudo a '+lastPhase+'! Revisa las eficacias.';
@@ -2793,6 +2814,7 @@ function openAtk(i){
 function chooseAttack(i,strong){
  if(TUT.on&&!tutAllowAttack(i,strong)){tutRemind();return}
  $('atk').classList.add('hidden');if(busy)return;busy=true;
+ wakeAudio(); /* despertar el audio dentro del toque, antes del minijuego */
  if(TUT.on)tutOnChoose(i,strong);
  if(strong){mag=Math.max(0,mag-strongCost());stats.strong++}
  drawTeam();bars();
@@ -5932,8 +5954,7 @@ function showDodge(){const b=$('dodge');b.style.left=(20+Math.random()*60)+'%';b
 let mNext=0,mStep=0,mTimer=null,musicMode='menu',musicPending=null,noiseBuf=null;
 const midi=m=>440*Math.pow(2,(m-69)/12);
 function ensureAudio(){
- AC=AC||new (window.AudioContext||window.webkitAudioContext)();
- if(AC.state==='suspended')AC.resume();
+ wakeAudio(); /* reanuda también si está 'interrupted', no solo 'suspended' */
  if(!window.__musicGain){__musicGain=AC.createGain();__musicGain.gain.value=muted?0:.55;__musicGain.connect(AC.destination)}
  if(!noiseBuf){noiseBuf=AC.createBuffer(1,AC.sampleRate*.3,AC.sampleRate);const d=noiseBuf.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1}
  return AC;
@@ -5991,9 +6012,19 @@ function startMusic(){
  mNext=AC.currentTime+.08;
  mTimer=setInterval(()=>{while(mNext<AC.currentTime+.28){const d=musicStep(mNext);mNext+=d}},70);
 }
-/* La música arranca tras la primera interacción (política de autoplay) */
-addEventListener('pointerdown',()=>{try{ensureAudio();startMusic()}catch(e){}},{once:true});
-addEventListener('keydown',()=>{try{ensureAudio();startMusic()}catch(e){}},{once:true});
+/* La música arranca tras la primera interacción (política de autoplay) y el
+   audio se despierta en CADA interacción: si Safari/iOS lo duerme a mitad de
+   partida, el siguiente toque lo reanuda y todo vuelve a sonar. Durante el
+   Ritmo de Musa no se rearranca la música de fondo (su canción manda). */
+const wakeFromGesture=()=>{try{wakeAudio();if(!(typeof rhy!=='undefined'&&rhy&&!rhy.done))startMusic()}catch(e){}};
+addEventListener('pointerdown',wakeFromGesture);
+addEventListener('touchend',wakeFromGesture);
+addEventListener('keydown',wakeFromGesture);
+/* Al volver a la pestaña/página solo se reanuda un audio ya creado por un
+   gesto anterior: sin interacción no se crea el contexto ni arranca música */
+const wakeExisting=()=>{if(AC)wakeFromGesture()};
+addEventListener('pageshow',wakeExisting);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)wakeExisting()});
 function fanfare(){ /* transformación: arpegio ascendente con destellos */
  try{ensureAudio();const t=AC.currentTime+.02;
  [72,76,79,84,88,91,96].forEach((n,i)=>bell(n,t+i*.085,.06));
